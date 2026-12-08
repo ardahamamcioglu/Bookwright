@@ -1,9 +1,8 @@
 # Bookwright
 
 An [Obsidian](https://obsidian.md) plugin that exports notes and canvases to
-**EPUB / PDF / DOCX / HTML** via [Pandoc](https://pandoc.org), rasterising every
-**Mermaid diagram** (and other SVGs) to a PNG image so they render on e-readers
-like Kindle.
+**EPUB** via [Pandoc](https://pandoc.org), rasterising every **Mermaid diagram**
+(and other SVGs) to a PNG image so they render on e-readers like Kindle.
 
 By **Arda Hamamcioglu**.
 
@@ -11,7 +10,6 @@ By **Arda Hamamcioglu**.
 
 - Obsidian desktop (local vault).
 - [Pandoc](https://pandoc.org/installing.html) on your `PATH`.
-- PDF export also needs LaTeX (`pdflatex`/`xelatex`).
 
 ## Install
 
@@ -23,8 +21,8 @@ Copy `manifest.json`, `main.js`, and `styles.css` into
 
 Run a command from the palette (`⌘/Ctrl+P`):
 
-- **Export current note as EPUB / PDF / Word / HTML (Mermaid → images)**
-- **Export entire vault as EPUB / PDF / Word / HTML (Mermaid → images)**
+- **Export current note as EPUB (Mermaid → images)**
+- **Export entire vault as EPUB (Mermaid → images)**
 
 EPUB export opens a cover dialog — choose a cover, **Generate cover**, or
 **Skip**. Files are written next to the note or to your export folder.
@@ -71,7 +69,6 @@ reading order; ungrouped images are clustered into **Ungrouped 01**,
   width-capped via the image settings.
 - Mermaid rendering is asynchronous; diagrams that don't render are left as code
   blocks.
-- PDF export requires LaTeX.
 
 ## Sending to your Kindle
 

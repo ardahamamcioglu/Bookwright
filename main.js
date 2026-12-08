@@ -1,10 +1,9 @@
 /* ============================================================================
  * Bookwright — an Obsidian plugin.
  *
- * Exports notes and canvases to EPUB / PDF / DOCX / HTML via Pandoc, rasterising
- * Mermaid diagrams (and other SVGs) to PNG images so they render on e-readers
- * like Kindle. Also handles footnotes, wiki-links, embedded images, and cover
- * images.
+ * Exports notes and canvases to EPUB via Pandoc, rasterising Mermaid diagrams
+ * (and other SVGs) to PNG images so they render on e-readers like Kindle. Also
+ * handles footnotes, wiki-links, embedded images, and cover images.
  * ----------------------------------------------------------------------------
  */
 
@@ -1098,6 +1097,13 @@ function buildStandaloneHtml(bodyHtml, title) {
   );
 }
 
+// Parse an HTML string into a detached `<body>` element without executing any
+// scripts (unlike assigning to `innerHTML`). Used to re-parse already-rendered
+// note HTML for link post-processing and embed inlining.
+function parseHtml(html) {
+  return new DOMParser().parseFromString(html, "text/html").body;
+}
+
 function getTitleFromFrontmatter(markdown) {
   const m = markdown.match(/^\s*---\s*\n([\s\S]*?)\n---/);
   if (!m) return null;
@@ -1351,39 +1357,29 @@ class BookwrightPlugin extends Plugin {
     await this.loadSettings();
     this.addSettingTab(new BookwrightSettingTab(this.app, this));
 
-    const formats = [
-      { id: "epub", label: "EPUB", ext: "epub" },
-      { id: "pdf", label: "PDF", ext: "pdf" },
-      { id: "docx", label: "Word (DOCX)", ext: "docx" },
-      { id: "html", label: "HTML", ext: "html" },
-    ];
-
     const run = (fn) =>
       fn().catch((e) => {
         console.error("Bookwright export failed:", e);
         new Notice(`Export failed: ${e && e.message ? e.message : e}`, 15000);
       });
 
-    for (const f of formats) {
-      this.addCommand({
-        id: `export-${f.id}-mermaid`,
-        name: `Export current note as ${f.label} (Mermaid → images)`,
-        checkCallback: (checking) => {
-          if (!this.app.workspace.getActiveFile()) return false;
-          if (checking) return true;
-          run(() => this.exportNote(f.id, f.ext));
-        },
-      });
+    this.addCommand({
+      id: "export-epub-mermaid",
+      name: "Export current note as EPUB (Mermaid → images)",
+      checkCallback: (checking) => {
+        if (!this.app.workspace.getActiveFile()) return false;
+        if (checking) return true;
+        run(() => this.exportNote());
+      },
+    });
 
-      this.addCommand({
-        id: `export-vault-${f.id}-mermaid`,
-        name: `Export entire vault as ${f.label} (Mermaid → images)`,
-        checkCallback: (checking) => {
-          if (checking) return true;
-          run(() => this.exportVault(f.id, f.ext));
-        },
-      });
-    }
+    this.addCommand({
+      id: "export-vault-epub-mermaid",
+      name: "Export entire vault as EPUB (Mermaid → images)",
+      callback: () => {
+        run(() => this.exportVault());
+      },
+    });
   }
 
   async loadSettings() {
@@ -1411,7 +1407,7 @@ class BookwrightPlugin extends Plugin {
     };
   }
 
-  async exportNote(format, ext) {
+  async exportNote() {
     const file = this.app.workspace.getActiveFile();
     if (!file) {
       new Notice("No active note.");
@@ -1420,7 +1416,7 @@ class BookwrightPlugin extends Plugin {
     const adapter = this.requireLocalVault();
     if (!adapter) return;
 
-    new Notice(`Exporting "${file.basename}" to ${ext.toUpperCase()}…`);
+    new Notice(`Exporting "${file.basename}" to EPUB…`);
 
     const bodyHtml = await this.renderFileToHtml(file, [], 0);
     const processedBody = this.postProcessLinks(bodyHtml);
@@ -1430,7 +1426,7 @@ class BookwrightPlugin extends Plugin {
     const html = buildStandaloneHtml(processedBody, title);
 
     const fullPath = adapter.getFullPath(file.path);
-    let outputFile = fullPath.replace(/\.[^./\\]+$/, "") + "." + ext;
+    let outputFile = fullPath.replace(/\.[^./\\]+$/, "") + ".epub";
     if (this.settings.outputFolder) {
       outputFile = path.join(this.settings.outputFolder, path.basename(outputFile));
     }
@@ -1439,13 +1435,11 @@ class BookwrightPlugin extends Plugin {
       html,
       title,
       outputFile,
-      format,
-      ext,
       cwd: path.dirname(fullPath),
     });
   }
 
-  async exportVault(format, ext) {
+  async exportVault() {
     const adapter = this.requireLocalVault();
     if (!adapter) return;
 
@@ -1460,7 +1454,7 @@ class BookwrightPlugin extends Plugin {
     }
 
     const vaultName = this.app.vault.getName();
-    new Notice(`Exporting entire vault (${files.length} pages) to ${ext.toUpperCase()}…`);
+    new Notice(`Exporting entire vault (${files.length} pages) to EPUB…`);
 
     // Build a synthetic "book" document: one `![[page]]` embed per note/canvas.
     // `renderMarkdownToHtml` then inlines each embed recursively.
@@ -1471,42 +1465,30 @@ class BookwrightPlugin extends Plugin {
     const bodyHtml = await this.renderMarkdownToHtml(markdown, ctx, [], 0);
     const html = buildStandaloneHtml(this.postProcessLinks(bodyHtml), vaultName);
 
-    let outputFile = path.join(adapter.getBasePath(), `${vaultName}.${ext}`);
+    let outputFile = path.join(adapter.getBasePath(), `${vaultName}.epub`);
     if (this.settings.outputFolder) {
-      outputFile = path.join(this.settings.outputFolder, `${vaultName}.${ext}`);
+      outputFile = path.join(this.settings.outputFolder, `${vaultName}.epub`);
     }
 
     await this.finishExport({
       html,
       title: vaultName,
       outputFile,
-      format,
-      ext,
       cwd: adapter.getBasePath(),
     });
   }
 
-  async finishExport({ html, title, outputFile, format, ext, cwd }) {
+  async finishExport({ html, title, outputFile, cwd }) {
     await fsp.mkdir(path.dirname(outputFile), { recursive: true });
 
-    if (format === "html") {
-      await fsp.writeFile(outputFile, html, "utf8");
-      new Notice(`Exported HTML to ${outputFile}`);
-      return;
-    }
-
     let cover = null;
-    if (format === "epub") {
-      const res = await this.promptForCover(title);
-      const coverPath = this.resolveCoverPath(res.path);
-      if (coverPath) {
-        cover = res.fitAspect
-          ? await this.fitCoverToAspect(coverPath)
-          : coverPath;
-      }
+    const res = await this.promptForCover(title);
+    const coverPath = this.resolveCoverPath(res.path);
+    if (coverPath) {
+      cover = res.fitAspect ? await this.fitCoverToAspect(coverPath) : coverPath;
     }
 
-    await this.runPandoc(html, outputFile, format, title, cwd, cover);
+    await this.runPandoc(html, outputFile, title, cwd, cover);
     new Notice(`Exported to ${outputFile}`);
   }
 
@@ -1548,30 +1530,41 @@ class BookwrightPlugin extends Plugin {
     );
   }
 
-  canvasImageHtml(node, ctx) {
+  canvasImageEl(node, ctx) {
     const pathText = node.file || "";
     const target = this.app.metadataCache.getFirstLinkpathDest(
       pathText,
       ctx.parentPath
     );
     const rel = target ? target.path : pathText;
-    const src = `app://obsidian.md/${rel}`;
-    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(pathText)}" style="max-width:100%;height:auto;" />`;
+    const img = document.createElement("img");
+    img.setAttribute("src", `app://obsidian.md/${rel}`);
+    img.setAttribute("alt", pathText);
+    img.style.maxWidth = "100%";
+    img.style.height = "auto";
+    return img;
   }
 
-  canvasTextHtml(node) {
+  canvasTextEl(node) {
     const text = (node.text || "").trim();
-    if (!text) return "";
-    return `<div class="bookwright-canvas-text">${escapeHtml(text).replace(
-      /\n/g,
-      "<br/>"
-    )}</div>`;
+    if (!text) return null;
+    const div = document.createElement("div");
+    div.className = "bookwright-canvas-text";
+    const lines = text.split("\n");
+    lines.forEach((line, i) => {
+      if (i > 0) div.appendChild(document.createElement("br"));
+      div.appendChild(document.createTextNode(line));
+    });
+    return div;
   }
 
-  renderCanvasGroup(group, model, ctx, level, sortPriority) {
+  appendCanvasGroup(parent, group, model, ctx, level, sortPriority) {
     const heading = Math.min(level, 6);
     const label = group.label || "Group";
-    const parts = [`<h${heading}>${escapeHtml(label)}</h${heading}>`];
+    const h = document.createElement(`h${heading}`);
+    h.textContent = label;
+    parent.appendChild(h);
+
     const ids = model.children.get(group.id) || [];
     const nodes = ids.map((id) => model.byId.get(id)).filter(Boolean);
 
@@ -1589,16 +1582,14 @@ class BookwrightPlugin extends Plugin {
 
     for (const b of blocks) {
       if (b.kind === "group") {
-        parts.push(
-          this.renderCanvasGroup(b.node, model, ctx, level + 1, sortPriority)
-        );
+        this.appendCanvasGroup(parent, b.node, model, ctx, level + 1, sortPriority);
       } else if (b.kind === "image") {
-        parts.push(this.canvasImageHtml(b.node, ctx));
+        parent.appendChild(this.canvasImageEl(b.node, ctx));
       } else if (b.kind === "text") {
-        parts.push(this.canvasTextHtml(b.node));
+        const el = this.canvasTextEl(b.node);
+        if (el) parent.appendChild(el);
       }
     }
-    return parts.join("\n");
   }
 
   async renderCanvasToHtml(file, ctx) {
@@ -1639,21 +1630,28 @@ class BookwrightPlugin extends Plugin {
     }
     blocks.sort((a, b) => canvasReadOrder(a, b, sortPriority));
 
-    const parts = [];
+    const wrapper = document.createElement("div");
+    const h1 = document.createElement("h1");
+    h1.textContent = title;
+    wrapper.appendChild(h1);
+
     for (const b of blocks) {
       if (b.kind === "group") {
-        parts.push(this.renderCanvasGroup(b.node, model, ctx, 2, sortPriority));
+        this.appendCanvasGroup(wrapper, b.node, model, ctx, 2, sortPriority);
       } else if (b.kind === "cluster") {
         const label = `Ungrouped ${String(b.index + 1).padStart(2, "0")}`;
-        parts.push(`<h2>${escapeHtml(label)}</h2>`);
-        for (const img of b.nodes) parts.push(this.canvasImageHtml(img, ctx));
+        const h2 = document.createElement("h2");
+        h2.textContent = label;
+        wrapper.appendChild(h2);
+        for (const img of b.nodes) {
+          wrapper.appendChild(this.canvasImageEl(img, ctx));
+        }
       } else if (b.kind === "text") {
-        parts.push(this.canvasTextHtml(b.node));
+        const el = this.canvasTextEl(b.node);
+        if (el) wrapper.appendChild(el);
       }
     }
 
-    const wrapper = document.createElement("div");
-    wrapper.innerHTML = `<h1>${escapeHtml(title)}</h1>\n${parts.join("\n")}`;
     this.replaceUnsupportedGlyphs(wrapper);
     await this.processImages(wrapper, ctx);
     fixLocalImages(this, wrapper);
@@ -1722,15 +1720,21 @@ class BookwrightPlugin extends Plugin {
       if (!target) continue;
       try {
         if (parentPaths.includes(target.path)) {
-          span.outerHTML = `<p><em>${escapeHtml(target.basename)}</em></p>`;
+          const p = document.createElement("p");
+          const em = document.createElement("em");
+          em.textContent = target.basename;
+          p.appendChild(em);
+          span.replaceWith(p);
         } else {
           const newParents = [...parentPaths, ctx.path];
           // renderFileToHtml returns a `<div class="bookwright-note" …>` wrapper.
-          span.outerHTML = await this.renderFileToHtml(
+          const html = await this.renderFileToHtml(
             target,
             newParents,
             depth + 1
           );
+          const node = parseHtml(html).firstElementChild;
+          if (node) span.replaceWith(document.importNode(node, true));
         }
       } catch (e) {
         console.error("Bookwright: failed to inline embed", e);
@@ -1752,8 +1756,7 @@ class BookwrightPlugin extends Plugin {
   }
 
   postProcessLinks(bodyHtml) {
-    const container = document.createElement("div");
-    container.innerHTML = bodyHtml;
+    const container = parseHtml(bodyHtml);
     const mode = this.settings.internalLinks;
     if (mode === "brackets") {
       this.bracketInternalLinks(container);
@@ -2100,7 +2103,7 @@ class BookwrightPlugin extends Plugin {
     return tmp;
   }
 
-  async runPandoc(html, outputFile, format, title, cwd, cover) {
+  async runPandoc(html, outputFile, title, cwd, cover) {
     const pandocPath = this.settings.pandocPath || "pandoc";
     const tmpHtml = path.join(
       os.tmpdir(),
@@ -2108,8 +2111,7 @@ class BookwrightPlugin extends Plugin {
     );
     await fsp.writeFile(tmpHtml, html, "utf8");
 
-    const args = ["--from", "html", "--to", format];
-    if (format === "html") args.push("--standalone");
+    const args = ["--from", "html", "--to", "epub"];
     args.push("-o", outputFile);
     args.push("--metadata", `title=${title}`);
     if (this.settings.extraArguments) {
@@ -2165,7 +2167,6 @@ class BookwrightSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Bookwright" });
 
     new Setting(containerEl)
       .setName("Pandoc path")
