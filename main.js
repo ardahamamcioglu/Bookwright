@@ -2105,11 +2105,6 @@ class BookwrightPlugin extends Plugin {
 
   async runPandoc(html, outputFile, title, cwd, cover) {
     const pandocPath = this.settings.pandocPath || "pandoc";
-    const tmpHtml = path.join(
-      os.tmpdir(),
-      `bookwright-export-${Date.now()}-${Math.random().toString(36).slice(2)}.html`
-    );
-    await fsp.writeFile(tmpHtml, html, "utf8");
 
     const args = ["--from", "html", "--to", "epub"];
     args.push("-o", outputFile);
@@ -2120,36 +2115,40 @@ class BookwrightPlugin extends Plugin {
     if (cover) {
       args.push("--epub-cover-image", cover);
     }
-    args.push(tmpHtml);
 
-    try {
-      await new Promise((resolve, reject) => {
-        let child;
-        try {
-          child = spawn(pandocPath, args, { cwd });
-        } catch (e) {
-          reject(e);
-          return;
-        }
-        let stderr = "";
-        child.stderr.on("data", (d) => (stderr += d.toString()));
-        child.on("error", (e) => {
-          reject(
-            new Error(
-              e.code === "ENOENT"
-                ? `Pandoc not found at "${pandocPath}". Set the correct path in settings.`
-                : e.message
-            )
-          );
-        });
-        child.on("close", (code) => {
-          if (code === 0) resolve();
-          else reject(new Error(stderr.trim() || `Pandoc exited with code ${code}`));
-        });
+    // `spawn` with an argument array (never a shell string) keeps arguments
+    // from being interpreted by a shell, and the HTML is piped over stdin so no
+    // temporary input file is written to disk.
+    await new Promise((resolve, reject) => {
+      let child;
+      try {
+        child = spawn(pandocPath, args, { cwd });
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      let stderr = "";
+      child.stderr.on("data", (d) => (stderr += d.toString()));
+      child.on("error", (e) => {
+        reject(
+          new Error(
+            e.code === "ENOENT"
+              ? `Pandoc not found at "${pandocPath}". Set the correct path in settings.`
+              : e.message
+          )
+        );
       });
-    } finally {
-      fsp.unlink(tmpHtml).catch(() => {});
-    }
+      child.on("close", (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || `Pandoc exited with code ${code}`));
+      });
+      // Pandoc can exit before consuming all of stdin (e.g. on bad arguments);
+      // that's already surfaced by the `close` handler above.
+      child.stdin.on("error", (e) => {
+        if (e.code !== "EPIPE") reject(e);
+      });
+      child.stdin.end(html);
+    });
   }
 }
 
