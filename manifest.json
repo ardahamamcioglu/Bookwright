@@ -1,9 +1,9 @@
 {
   "id": "bookwright",
   "name": "Bookwright",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "minAppVersion": "1.4.0",
-  "description": "Export notes to EPUB via Pandoc, rasterizing every Mermaid diagram (and any other SVG) to a PNG image so it renders on e-readers like Kindle.",
+  "description": "Export notes to EPUB and sync to Kindle over USB via Pandoc and Calibre, rasterizing Mermaid diagrams (and other SVGs) to PNG images so they render on e-readers.",
   "author": "arda",
   "authorUrl": "https://github.com/ardahamamcioglu",
   "isDesktopOnly": true

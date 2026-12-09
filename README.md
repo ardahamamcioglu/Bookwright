@@ -1,7 +1,8 @@
 # Bookwright
 
 An [Obsidian](https://obsidian.md) plugin that exports notes and canvases to
-**EPUB** via [Pandoc](https://pandoc.org), rasterising every **Mermaid diagram**
+**EPUB** and syncs them to **Kindle over USB** via [Pandoc](https://pandoc.org)
+and [Calibre](https://calibre-ebook.com), rasterising every **Mermaid diagram**
 (and other SVGs) to a PNG image so they render on e-readers like Kindle.
 
 By **Arda Hamamcioglu**.
@@ -32,11 +33,12 @@ Run a command from the palette (`⌘/Ctrl+P`):
 - **Export entire vault to Kindle (USB)**
 
 EPUB export opens a cover dialog — choose a cover, **Generate cover**, or
-**Skip**. Files are written next to the note or to your export folder.
+**Skip**. Covers are always fitted to the Kindle's 3:4 screen ratio. Files are
+written next to the note or to your export folder.
 
-Kindle export converts the book to **AZW3** with Calibre and copies it to the
-connected Kindle's `documents` folder — adding it if it isn't there, or
-replacing it if it is. See [Sending to your Kindle](#sending-to-your-kindle).
+Kindle export converts the book to a dual-format **MOBI** with Calibre and copies
+it to the connected Kindle's `documents` folder — adding it if it isn't there,
+or replacing it if it is. See [Sending to your Kindle](#sending-to-your-kindle).
 
 To export a curated subset, create a master note that embeds each chapter
 (`![[chapter-1]]`, `![[chapter-2]]`, …) and export it; embedded notes are
@@ -65,6 +67,7 @@ reading order; ungrouped images are clustered into **Ungrouped 01**,
 | **Convert all SVG to images** | Also rasterize non-Mermaid SVGs (recommended for Kindle). |
 | **Limit image edge** | Shrink embedded images (photos/screenshots) so their longest edge is ≤ this many px (`0` = no limit). Excludes Mermaid diagrams. |
 | **Black & white + dither images** | Convert embedded images to dithered 1-bit B&W for better Kindle compression/contrast. Excludes Mermaid diagrams. |
+| **Black & white cover** | Convert the cover to a dithered 1-bit B&W PNG for maximum contrast on Kindle. |
 | **Palette PNG for diagrams** | Encode Mermaid/SVG diagrams as indexed (palette) PNGs — much smaller with no visible loss. |
 | **JPEG quality** | Quality for resized photos (0.6–0.95, default 0.85). Lower = smaller. |
 | **Max image width** | Cap exported image width (px); `0` = no cap. `~1200` matches a Kindle screen. |
@@ -86,7 +89,7 @@ reading order; ungrouped images are clustered into **Ungrouped 01**,
 ## Sending to your Kindle
 
 - **Over USB:** plug in your Kindle and run **Export … to Kindle (USB)**. The
-  book is converted to AZW3 and copied to the Kindle's `documents` folder
+  book is converted to MOBI and copied to the Kindle's `documents` folder
   (added if missing, replaced if already present). Requires Calibre.
 - **Over the cloud:** use [Amazon's Send to Kindle](https://www.amazon.com/sendtokindle)
   (or email) to push the `.epub` to your device.

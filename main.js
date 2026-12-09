@@ -1110,6 +1110,51 @@ function sanitizeFileName(name) {
   return cleaned || "Book";
 }
 
+function mimeTypeForImage(p) {
+  switch (path.extname(p).toLowerCase()) {
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".gif":
+      return "image/gif";
+    case ".webp":
+      return "image/webp";
+    case ".svg":
+      return "image/svg+xml";
+    case ".bmp":
+      return "image/bmp";
+    default:
+      return "";
+  }
+}
+
+// Read the identifier (EXTH 113) and doc type (EXTH 501) that Calibre writes
+// into a MOBI. The Kindle firmware names the library cover thumbnail
+// `system/thumbnails/thumbnail_<113>_<501>_portrait.jpg` from these two.
+function parseMobiExth(buf) {
+  const idx = buf.indexOf(Buffer.from("EXTH", "ascii"));
+  if (idx === -1) return { uuid: null, cdetype: null };
+  let p = idx + 4;
+  p += 4; // header length
+  const count = buf.readUInt32BE(p);
+  p += 4;
+  let uuid = null;
+  let cdetype = null;
+  for (let i = 0; i < count; i++) {
+    const type = buf.readUInt32BE(p);
+    p += 4;
+    const len = buf.readUInt32BE(p);
+    p += 4;
+    const data = buf.slice(p, p + len - 8);
+    p += len - 8;
+    if (type === 113) uuid = data.toString("utf8");
+    else if (type === 501) cdetype = data.toString("utf8");
+  }
+  return { uuid, cdetype };
+}
+
 async function isDirectory(p) {
   try {
     return (await fsp.stat(p)).isDirectory();
@@ -1169,6 +1214,14 @@ function getTitleFromFrontmatter(markdown) {
   const t = m[1].match(/^title:\s*(.+)$/m);
   if (!t) return null;
   return t[1].trim().replace(/^['"]|['"]$/g, "");
+}
+
+function getAuthorFromFrontmatter(markdown) {
+  const m = markdown.match(/^\s*---\s*\n([\s\S]*?)\n---/);
+  if (!m) return null;
+  const a = m[1].match(/^author:\s*(.+)$/m);
+  if (!a) return null;
+  return a[1].trim().replace(/^['"]|['"]$/g, "");
 }
 
 /* ----------------------------------------------------------------------------
@@ -1277,16 +1330,15 @@ class ImageFileSuggest extends AbstractInputSuggest {
 }
 
 /**
- * Asks the user for an (optional) cover image before an EPUB export.
- * Resolves to `{ path, fitAspect }` where `path` is a cover path string (or
- * `null` when skipped) and `fitAspect` controls a 3:4 Kindle-screen crop.
+ * Asks the user for an (optional) cover image before an EPUB export. Resolves
+ * to `{ path }` where `path` is a cover path string (or `null` when skipped).
+ * The cover is always fitted to the Kindle's 3:4 screen ratio on export.
  */
 class CoverModal extends Modal {
   constructor(app, resolve, title) {
     super(app);
     this.resolve = resolve;
     this.settled = false;
-    this.fitAspect = false;
     this.title = title || "Untitled";
   }
 
@@ -1314,18 +1366,6 @@ class CoverModal extends Modal {
     new ImageFileSuggest(this.app, textComponent.inputEl, (p) => {
       textComponent.setValue(p);
     });
-
-    new Setting(contentEl)
-      .setName("Fit cover to Kindle screen")
-      .setDesc(
-        "Crop the cover to a 3:4 aspect ratio so it fills the Kindle screen without letterboxing."
-      )
-      .addToggle((toggle) => {
-        toggle.setValue(false);
-        toggle.onChange((v) => {
-          this.fitAspect = v;
-        });
-      });
 
     const btnRow = contentEl.createDiv();
     btnRow.style.marginTop = "1em";
@@ -1359,7 +1399,7 @@ class CoverModal extends Modal {
       const tmp = await writeCoverTempFile(dataUrl);
       if (this.settled) return; // modal was dismissed while writing
       this.settled = true;
-      this.resolve({ path: tmp, fitAspect: false });
+      this.resolve({ path: tmp });
       this.close();
     } catch (e) {
       console.error("Bookwright: failed to generate cover", e);
@@ -1372,7 +1412,6 @@ class CoverModal extends Modal {
     this.settled = true;
     this.resolve({
       path: (value || "").trim() || null,
-      fitAspect: this.fitAspect,
     });
     this.close();
   }
@@ -1381,7 +1420,7 @@ class CoverModal extends Modal {
     // Esc / clicking the backdrop skips the cover too.
     if (!this.settled) {
       this.settled = true;
-      this.resolve({ path: null, fitAspect: false });
+      this.resolve({ path: null });
     }
   }
 }
@@ -1405,6 +1444,7 @@ const DEFAULT_SETTINGS = {
   internalLinks: "strip",
   maxImageEdge: 1200,
   grayscaleDither: true,
+  grayscaleCover: false,
   glyphsAsImages: true,
   canvasGroupThreshold: 200,
   canvasSortPriority: "vertical",
@@ -1523,6 +1563,7 @@ class BookwrightPlugin extends Plugin {
 
     const markdown = await this.app.vault.read(file);
     const title = getTitleFromFrontmatter(markdown) || file.basename;
+    const author = getAuthorFromFrontmatter(markdown) || "Unknown";
     const html = buildStandaloneHtml(processedBody, title);
 
     const fullPath = adapter.getFullPath(file.path);
@@ -1542,6 +1583,7 @@ class BookwrightPlugin extends Plugin {
     await this.finishExport({
       html,
       title,
+      author,
       outputFile,
       cwd: path.dirname(fullPath),
       toKindle,
@@ -1590,27 +1632,31 @@ class BookwrightPlugin extends Plugin {
     await this.finishExport({
       html,
       title: vaultName,
+      author: "Unknown",
       outputFile,
       cwd: adapter.getBasePath(),
       toKindle,
     });
   }
 
-  async finishExport({ html, title, outputFile, cwd, toKindle }) {
+  async finishExport({ html, title, author, outputFile, cwd, toKindle }) {
     await fsp.mkdir(path.dirname(outputFile), { recursive: true });
 
     let cover = null;
     const res = await this.promptForCover(title);
     const coverPath = this.resolveCoverPath(res.path);
     if (coverPath) {
-      cover = res.fitAspect ? await this.fitCoverToAspect(coverPath) : coverPath;
+      cover = await this.rasterizeCover(
+        coverPath,
+        !!this.settings.grayscaleCover
+      );
     }
 
     await this.runPandoc(html, outputFile, title, cwd, cover);
 
     if (toKindle) {
       try {
-        await this.syncToKindle(outputFile, title, cover);
+        await this.syncToKindle(outputFile, title, author, cover);
       } finally {
         // The EPUB is only an intermediate for Kindle sync; drop it.
         fsp.unlink(outputFile).catch(() => {});
@@ -2005,8 +2051,8 @@ class BookwrightPlugin extends Plugin {
     }
   }
 
-  loadImageFromBuffer(buf) {
-    const blob = new Blob([buf]);
+  loadImageFromBuffer(buf, mimeType) {
+    const blob = mimeType ? new Blob([buf], { type: mimeType }) : new Blob([buf]);
     const url = URL.createObjectURL(blob);
     return new Promise((resolve, reject) => {
       const img = new Image();
@@ -2191,14 +2237,15 @@ class BookwrightPlugin extends Plugin {
     if (node.parentNode) node.parentNode.replaceChild(frag, node);
   }
 
-  async fitCoverToAspect(absPath) {
+  async rasterizeCover(absPath, grayscale) {
     const buf = await fsp.readFile(absPath);
-    const img = await this.loadImageFromBuffer(buf);
-    const target = 3 / 4; // Kindle screen aspect ratio (width / height)
+    const img = await this.loadImageFromBuffer(buf, mimeTypeForImage(absPath));
     const sw = img.naturalWidth || 1;
     const sh = img.naturalHeight || 1;
-    const srcRatio = sw / sh;
 
+    // Always fit to the Kindle's 3:4 screen ratio.
+    const target = 3 / 4;
+    const srcRatio = sw / sh;
     let sx = 0;
     let sy = 0;
     let cw = sw;
@@ -2222,10 +2269,20 @@ class BookwrightPlugin extends Plugin {
     ctx.fillRect(0, 0, outW, outH);
     ctx.drawImage(img, sx, sy, cw, ch, 0, 0, outW, outH);
 
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    let dataUrl;
+    let ext;
+    if (grayscale) {
+      this.applyGrayscaleDither(ctx, outW, outH);
+      dataUrl = canvas.toDataURL("image/png");
+      ext = "png";
+    } else {
+      dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+      ext = "jpg";
+    }
+
     const tmp = path.join(
       os.tmpdir(),
-      `bookwright-cover-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
+      `bookwright-cover-${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`
     );
     await fsp.writeFile(tmp, Buffer.from(dataUrl.split(",")[1], "base64"));
     return tmp;
@@ -2282,7 +2339,7 @@ class BookwrightPlugin extends Plugin {
     });
   }
 
-  async syncToKindle(epubPath, title, cover) {
+  async syncToKindle(epubPath, title, author, cover) {
     const documentsDir = await this.findKindleDocuments();
     if (!documentsDir) {
       new Notice(
@@ -2292,15 +2349,76 @@ class BookwrightPlugin extends Plugin {
       return false;
     }
 
-    const azw3Path = await this.convertEpubToAzw3(epubPath, cover);
+    const mobiPath = await this.convertEpubToMobi(epubPath, cover);
     try {
-      const target = path.join(documentsDir, `${sanitizeFileName(title)}.azw3`);
-      await fsp.copyFile(azw3Path, target);
+      // Place the book in an author-named subfolder like Calibre does.
+      const authorDir = path.join(
+        documentsDir,
+        sanitizeFileName(author || "Unknown")
+      );
+      await fsp.mkdir(authorDir, { recursive: true });
+      const target = path.join(authorDir, `${sanitizeFileName(title)}.mobi`);
+      await fsp.copyFile(mobiPath, target);
+
+      if (cover) {
+        try {
+          await this.writeKindleThumbnail(mobiPath, cover, documentsDir);
+        } catch (e) {
+          console.error("Bookwright: failed to write Kindle cover thumbnail", e);
+        }
+      }
+
       new Notice(`Sent to Kindle: ${path.basename(target)}`);
       return true;
     } finally {
-      fsp.unlink(azw3Path).catch(() => {});
+      fsp.unlink(mobiPath).catch(() => {});
     }
+  }
+
+  // Best-effort: write the cover into the Kindle's `system/thumbnails/` cache
+  // (the library tile is drawn from that cache on USB-mass-storage Kindles),
+  // using the same filename Calibre derives from the MOBI's EXTH 113 + 501.
+  // Note: newer MTP Kindles (Paperwhite 11+, Oasis 3, Scribe) may not expose
+  // this folder over a plain filesystem mount, so this silently does nothing
+  // there; those devices use a `kindle:embed:` thumbnail instead.
+  async writeKindleThumbnail(mobiPath, coverPath, documentsDir) {
+    const { uuid, cdetype } = parseMobiExth(await fsp.readFile(mobiPath));
+    if (!uuid || !cdetype) return;
+
+    const root = path.dirname(documentsDir);
+    const name = `thumbnail_${uuid}_${cdetype}_portrait.jpg`;
+    const jpeg = await this.makeThumbnail(coverPath);
+
+    const thumbDir = path.join(root, "system", "thumbnails");
+    await fsp.mkdir(thumbDir, { recursive: true });
+    await fsp.writeFile(path.join(thumbDir, name), jpeg);
+
+    // Backup so Amazon's cover-destruction bug can be recovered from.
+    const bugDir = path.join(root, "amazon-cover-bug");
+    await fsp.mkdir(bugDir, { recursive: true });
+    await fsp.writeFile(path.join(bugDir, name), jpeg);
+  }
+
+  // Rasterise the cover to a small JPEG thumbnail (Calibre uses ~500px tall).
+  async makeThumbnail(coverPath) {
+    const buf = await fsp.readFile(coverPath);
+    const img = await this.loadImageFromBuffer(buf, mimeTypeForImage(coverPath));
+    const sw = img.naturalWidth || 1;
+    const sh = img.naturalHeight || 1;
+    const outH = 500;
+    const outW = Math.max(1, Math.round((sw * outH) / sh));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Could not get a 2D canvas context");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.drawImage(img, 0, 0, outW, outH);
+
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    return Buffer.from(dataUrl.split(",")[1], "base64");
   }
 
   async findKindleDocuments() {
@@ -2318,7 +2436,7 @@ class BookwrightPlugin extends Plugin {
     return null;
   }
 
-  async convertEpubToAzw3(epubPath, cover) {
+  async convertEpubToMobi(epubPath, cover) {
     const converter = await this.resolveToolPath(
       this.settings.calibrePath,
       "ebook-convert",
@@ -2336,18 +2454,18 @@ class BookwrightPlugin extends Plugin {
     );
     const outPath = path.join(
       os.tmpdir(),
-      `bookwright-${Date.now()}-${Math.random().toString(36).slice(2)}.azw3`
+      `bookwright-${Date.now()}-${Math.random().toString(36).slice(2)}.mobi`
     );
-    await this.runConverter(converter, epubPath, outPath, cover);
+    // Dual-format (MOBI7 + KF8) with a `.mobi` extension: the Kindle only draws
+    // the library thumbnail from the embedded cover for `.mobi` files, not for
+    // KF8-only `.azw3` files, while `both` keeps the better KF8 rendering.
+    const args = [epubPath, outPath, "--mobi-file-type", "both"];
+    if (cover) args.push("--cover", cover);
+    await this.runConverter(converter, args);
     return outPath;
   }
 
-  async runConverter(converterPath, inputPath, outputPath, cover) {
-    const args = [inputPath, outputPath];
-    // Explicitly set the cover so the AZW3 carries cover metadata; otherwise
-    // the Kindle shows the cover as a page but no library thumbnail.
-    if (cover) args.push("--cover", cover);
-
+  async runConverter(converterPath, args) {
     await new Promise((resolve, reject) => {
       let child;
       try {
@@ -2573,6 +2691,20 @@ class BookwrightSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.grayscaleDither)
           .onChange(async (value) => {
             this.plugin.settings.grayscaleDither = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Black & white cover")
+      .setDesc(
+        "Convert the cover to a dithered 1-bit black & white PNG for maximum contrast on Kindle."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.grayscaleCover)
+          .onChange(async (value) => {
+            this.plugin.settings.grayscaleCover = value;
             await this.plugin.saveSettings();
           })
       );
