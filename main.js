@@ -1104,6 +1104,65 @@ function parseHtml(html) {
   return new DOMParser().parseFromString(html, "text/html").body;
 }
 
+// Replace characters that are unsafe in a file name.
+function sanitizeFileName(name) {
+  const cleaned = (name || "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();
+  return cleaned || "Book";
+}
+
+async function isDirectory(p) {
+  try {
+    return (await fsp.stat(p)).isDirectory();
+  } catch (_e) {
+    return false;
+  }
+}
+
+async function isExecutable(p) {
+  try {
+    await fsp.access(p, fs.constants.X_OK);
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+async function listDir(dir) {
+  try {
+    return await fsp.readdir(dir, { withFileTypes: true });
+  } catch (_e) {
+    return [];
+  }
+}
+
+// Candidate mount points to scan for a connected Kindle when the user hasn't
+// configured a path.
+async function detectKindleRoots() {
+  const candidates = [];
+  const platform = os.platform();
+  if (platform === "darwin") {
+    for (const e of await listDir("/Volumes")) {
+      if (e.isDirectory()) candidates.push(path.join("/Volumes", e.name));
+    }
+  } else if (platform === "win32") {
+    for (let c = 65; c <= 90; c++) {
+      candidates.push(`${String.fromCharCode(c)}:\\`);
+    }
+  } else {
+    const bases = ["/mnt", "/media"];
+    try {
+      const user = os.userInfo().username;
+      if (user) bases.push(`/media/${user}`, `/run/media/${user}`);
+    } catch (_e) {}
+    for (const base of bases) {
+      for (const e of await listDir(base)) {
+        if (e.isDirectory()) candidates.push(path.join(base, e.name));
+      }
+    }
+  }
+  return candidates;
+}
+
 function getTitleFromFrontmatter(markdown) {
   const m = markdown.match(/^\s*---\s*\n([\s\S]*?)\n---/);
   if (!m) return null;
@@ -1334,22 +1393,24 @@ class CoverModal extends Modal {
 
 const DEFAULT_SETTINGS = {
   pandocPath: "",
+  calibrePath: "",
   outputFolder: "",
+  kindlePath: "",
   extraArguments: "",
   mermaidScale: 2,
   mermaidTheme: "light",
-  mermaidLineWidth: 1,
-  mermaidHighContrast: false,
+  mermaidLineWidth: 2.5,
+  mermaidHighContrast: true,
   convertAllSvg: true,
   internalLinks: "strip",
-  maxImageEdge: 0,
-  grayscaleDither: false,
-  glyphsAsImages: false,
+  maxImageEdge: 1200,
+  grayscaleDither: true,
+  glyphsAsImages: true,
   canvasGroupThreshold: 200,
   canvasSortPriority: "vertical",
   palettePng: true,
   jpegQuality: 0.85,
-  maxImageWidth: 0,
+  maxImageWidth: 1200,
 };
 
 class BookwrightPlugin extends Plugin {
@@ -1380,6 +1441,24 @@ class BookwrightPlugin extends Plugin {
         run(() => this.exportVault());
       },
     });
+
+    this.addCommand({
+      id: "export-kindle",
+      name: "Export current note to Kindle (USB)",
+      checkCallback: (checking) => {
+        if (!this.app.workspace.getActiveFile()) return false;
+        if (checking) return true;
+        run(() => this.exportNote(true));
+      },
+    });
+
+    this.addCommand({
+      id: "export-vault-kindle",
+      name: "Export entire vault to Kindle (USB)",
+      callback: () => {
+        run(() => this.exportVault(true));
+      },
+    });
   }
 
   async loadSettings() {
@@ -1399,6 +1478,27 @@ class BookwrightPlugin extends Plugin {
     return adapter;
   }
 
+  // Resolve an external CLI tool to a runnable path. A configured path wins;
+  // otherwise, on macOS (where the GUI app doesn't inherit a shell PATH with
+  // Homebrew), check the Homebrew bin dirs plus any tool-specific locations
+  // before falling back to the bare command name resolved from PATH.
+  async resolveToolPath(configValue, name, macCandidates = []) {
+    if (configValue && configValue.trim()) {
+      return configValue.trim();
+    }
+    if (os.platform() === "darwin") {
+      const candidates = [
+        `/opt/homebrew/bin/${name}`,
+        `/usr/local/bin/${name}`,
+        ...macCandidates,
+      ];
+      for (const c of candidates) {
+        if (await isExecutable(c)) return c;
+      }
+    }
+    return name;
+  }
+
   fileContext(file) {
     return {
       path: file.path,
@@ -1407,7 +1507,7 @@ class BookwrightPlugin extends Plugin {
     };
   }
 
-  async exportNote() {
+  async exportNote(toKindle = false) {
     const file = this.app.workspace.getActiveFile();
     if (!file) {
       new Notice("No active note.");
@@ -1416,7 +1516,7 @@ class BookwrightPlugin extends Plugin {
     const adapter = this.requireLocalVault();
     if (!adapter) return;
 
-    new Notice(`Exporting "${file.basename}" to EPUB…`);
+    new Notice(`Exporting "${file.basename}" to ${toKindle ? "Kindle" : "EPUB"}…`);
 
     const bodyHtml = await this.renderFileToHtml(file, [], 0);
     const processedBody = this.postProcessLinks(bodyHtml);
@@ -1426,9 +1526,17 @@ class BookwrightPlugin extends Plugin {
     const html = buildStandaloneHtml(processedBody, title);
 
     const fullPath = adapter.getFullPath(file.path);
-    let outputFile = fullPath.replace(/\.[^./\\]+$/, "") + ".epub";
-    if (this.settings.outputFolder) {
-      outputFile = path.join(this.settings.outputFolder, path.basename(outputFile));
+    let outputFile;
+    if (toKindle) {
+      outputFile = path.join(
+        os.tmpdir(),
+        `bookwright-${Date.now()}-${Math.random().toString(36).slice(2)}.epub`
+      );
+    } else {
+      outputFile = fullPath.replace(/\.[^./\\]+$/, "") + ".epub";
+      if (this.settings.outputFolder) {
+        outputFile = path.join(this.settings.outputFolder, path.basename(outputFile));
+      }
     }
 
     await this.finishExport({
@@ -1436,10 +1544,11 @@ class BookwrightPlugin extends Plugin {
       title,
       outputFile,
       cwd: path.dirname(fullPath),
+      toKindle,
     });
   }
 
-  async exportVault() {
+  async exportVault(toKindle = false) {
     const adapter = this.requireLocalVault();
     if (!adapter) return;
 
@@ -1454,7 +1563,7 @@ class BookwrightPlugin extends Plugin {
     }
 
     const vaultName = this.app.vault.getName();
-    new Notice(`Exporting entire vault (${files.length} pages) to EPUB…`);
+    new Notice(`Exporting entire vault (${files.length} pages) to ${toKindle ? "Kindle" : "EPUB"}…`);
 
     // Build a synthetic "book" document: one `![[page]]` embed per note/canvas.
     // `renderMarkdownToHtml` then inlines each embed recursively.
@@ -1465,9 +1574,17 @@ class BookwrightPlugin extends Plugin {
     const bodyHtml = await this.renderMarkdownToHtml(markdown, ctx, [], 0);
     const html = buildStandaloneHtml(this.postProcessLinks(bodyHtml), vaultName);
 
-    let outputFile = path.join(adapter.getBasePath(), `${vaultName}.epub`);
-    if (this.settings.outputFolder) {
-      outputFile = path.join(this.settings.outputFolder, `${vaultName}.epub`);
+    let outputFile;
+    if (toKindle) {
+      outputFile = path.join(
+        os.tmpdir(),
+        `bookwright-${Date.now()}-${Math.random().toString(36).slice(2)}.epub`
+      );
+    } else {
+      outputFile = path.join(adapter.getBasePath(), `${vaultName}.epub`);
+      if (this.settings.outputFolder) {
+        outputFile = path.join(this.settings.outputFolder, `${vaultName}.epub`);
+      }
     }
 
     await this.finishExport({
@@ -1475,10 +1592,11 @@ class BookwrightPlugin extends Plugin {
       title: vaultName,
       outputFile,
       cwd: adapter.getBasePath(),
+      toKindle,
     });
   }
 
-  async finishExport({ html, title, outputFile, cwd }) {
+  async finishExport({ html, title, outputFile, cwd, toKindle }) {
     await fsp.mkdir(path.dirname(outputFile), { recursive: true });
 
     let cover = null;
@@ -1489,7 +1607,17 @@ class BookwrightPlugin extends Plugin {
     }
 
     await this.runPandoc(html, outputFile, title, cwd, cover);
-    new Notice(`Exported to ${outputFile}`);
+
+    if (toKindle) {
+      try {
+        await this.syncToKindle(outputFile, title, cover);
+      } finally {
+        // The EPUB is only an intermediate for Kindle sync; drop it.
+        fsp.unlink(outputFile).catch(() => {});
+      }
+    } else {
+      new Notice(`Exported to ${outputFile}`);
+    }
   }
 
   promptForCover(title) {
@@ -2104,7 +2232,10 @@ class BookwrightPlugin extends Plugin {
   }
 
   async runPandoc(html, outputFile, title, cwd, cover) {
-    const pandocPath = this.settings.pandocPath || "pandoc";
+    const pandocPath = await this.resolveToolPath(
+      this.settings.pandocPath,
+      "pandoc"
+    );
 
     const args = ["--from", "html", "--to", "epub"];
     args.push("-o", outputFile);
@@ -2133,7 +2264,7 @@ class BookwrightPlugin extends Plugin {
         reject(
           new Error(
             e.code === "ENOENT"
-              ? `Pandoc not found at "${pandocPath}". Set the correct path in settings.`
+              ? "Pandoc was not found. Install it (e.g. `brew install pandoc` on macOS) or set the Pandoc path in settings."
               : e.message
           )
         );
@@ -2148,6 +2279,102 @@ class BookwrightPlugin extends Plugin {
         if (e.code !== "EPIPE") reject(e);
       });
       child.stdin.end(html);
+    });
+  }
+
+  async syncToKindle(epubPath, title, cover) {
+    const documentsDir = await this.findKindleDocuments();
+    if (!documentsDir) {
+      new Notice(
+        "Bookwright: no connected Kindle found. Connect it over USB or set the Kindle path in settings.",
+        12000
+      );
+      return false;
+    }
+
+    const azw3Path = await this.convertEpubToAzw3(epubPath, cover);
+    try {
+      const target = path.join(documentsDir, `${sanitizeFileName(title)}.azw3`);
+      await fsp.copyFile(azw3Path, target);
+      new Notice(`Sent to Kindle: ${path.basename(target)}`);
+      return true;
+    } finally {
+      fsp.unlink(azw3Path).catch(() => {});
+    }
+  }
+
+  async findKindleDocuments() {
+    const configured = (this.settings.kindlePath || "").trim();
+    if (configured) {
+      const docs = path.join(configured, "documents");
+      if (await isDirectory(docs)) return docs;
+      if (await isDirectory(configured)) return configured;
+      return null;
+    }
+    for (const root of await detectKindleRoots()) {
+      const docs = path.join(root, "documents");
+      if (await isDirectory(docs)) return docs;
+    }
+    return null;
+  }
+
+  async convertEpubToAzw3(epubPath, cover) {
+    const converter = await this.resolveToolPath(
+      this.settings.calibrePath,
+      "ebook-convert",
+      [
+        "/Applications/calibre.app/Contents/MacOS/ebook-convert",
+        path.join(
+          os.homedir(),
+          "Applications",
+          "calibre.app",
+          "Contents",
+          "MacOS",
+          "ebook-convert"
+        ),
+      ]
+    );
+    const outPath = path.join(
+      os.tmpdir(),
+      `bookwright-${Date.now()}-${Math.random().toString(36).slice(2)}.azw3`
+    );
+    await this.runConverter(converter, epubPath, outPath, cover);
+    return outPath;
+  }
+
+  async runConverter(converterPath, inputPath, outputPath, cover) {
+    const args = [inputPath, outputPath];
+    // Explicitly set the cover so the AZW3 carries cover metadata; otherwise
+    // the Kindle shows the cover as a page but no library thumbnail.
+    if (cover) args.push("--cover", cover);
+
+    await new Promise((resolve, reject) => {
+      let child;
+      try {
+        // Discard ebook-convert's verbose progress on stdout; keep stderr for
+        // error reporting (and avoid stdout backpressure blocking the process).
+        child = spawn(converterPath, args, {
+          stdio: ["ignore", "ignore", "pipe"],
+        });
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      let stderr = "";
+      child.stderr.on("data", (d) => (stderr += d.toString()));
+      child.on("error", (e) => {
+        reject(
+          new Error(
+            e.code === "ENOENT"
+              ? "Calibre's ebook-convert was not found. Install Calibre (it includes ebook-convert) or set the Calibre ebook-convert path in settings."
+              : e.message
+          )
+        );
+      });
+      child.on("close", (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || `ebook-convert exited with code ${code}`));
+      });
     });
   }
 }
@@ -2183,6 +2410,21 @@ class BookwrightSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Calibre ebook-convert path")
+      .setDesc(
+        'Path to Calibre\'s "ebook-convert". Leave blank to use it from your PATH. Used for Kindle USB sync.'
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("ebook-convert")
+          .setValue(this.plugin.settings.calibrePath)
+          .onChange(async (value) => {
+            this.plugin.settings.calibrePath = value.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Export folder")
       .setDesc(
         "Absolute path to save exports to. Leave blank to save next to the note."
@@ -2193,6 +2435,21 @@ class BookwrightSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.outputFolder)
           .onChange(async (value) => {
             this.plugin.settings.outputFolder = value.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Kindle path")
+      .setDesc(
+        "Path to your Kindle (its mount point or documents folder). Leave blank to auto-detect it when connected over USB."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("auto-detect")
+          .setValue(this.plugin.settings.kindlePath)
+          .onChange(async (value) => {
+            this.plugin.settings.kindlePath = value.trim();
             await this.plugin.saveSettings();
           })
       );

@@ -10,6 +10,11 @@ By **Arda Hamamcioglu**.
 
 - Obsidian desktop (local vault).
 - [Pandoc](https://pandoc.org/installing.html) on your `PATH`.
+- [Calibre](https://calibre-ebook.com/download) (optional, for Kindle USB sync).
+
+On macOS, Bookwright also checks the Homebrew locations (`/opt/homebrew/bin`
+and `/usr/local/bin`) and Calibre's app bundle, so tools installed via Homebrew
+are found even though Obsidian doesn't inherit your shell `PATH`.
 
 ## Install
 
@@ -23,9 +28,15 @@ Run a command from the palette (`⌘/Ctrl+P`):
 
 - **Export current note as EPUB (Mermaid → images)**
 - **Export entire vault as EPUB (Mermaid → images)**
+- **Export current note to Kindle (USB)**
+- **Export entire vault to Kindle (USB)**
 
 EPUB export opens a cover dialog — choose a cover, **Generate cover**, or
 **Skip**. Files are written next to the note or to your export folder.
+
+Kindle export converts the book to **AZW3** with Calibre and copies it to the
+connected Kindle's `documents` folder — adding it if it isn't there, or
+replacing it if it is. See [Sending to your Kindle](#sending-to-your-kindle).
 
 To export a curated subset, create a master note that embeds each chapter
 (`![[chapter-1]]`, `![[chapter-2]]`, …) and export it; embedded notes are
@@ -43,7 +54,9 @@ reading order; ungrouped images are clustered into **Ungrouped 01**,
 | Setting | Purpose |
 | --- | --- |
 | **Pandoc path** | Leave blank to use `pandoc` on `PATH`, or set an absolute path. |
+| **Calibre ebook-convert path** | Path to `ebook-convert`; blank = use it from `PATH`. Used for Kindle USB sync. |
 | **Export folder** | Absolute folder to save exports to; blank = next to the note. |
+| **Kindle path** | Path to the Kindle (mount point or `documents` folder); blank = auto-detect. |
 | **Extra Pandoc arguments** | e.g. `--epub-cover-image "/path/cover.jpg"` or `--toc`. Quotes are respected. |
 | **Mermaid image scale** | 1–4 resolution multiplier for the PNGs (default 2). |
 | **Mermaid theme** | **Light** (best for Kindle), **Dark**, or **Match Obsidian**. |
@@ -72,8 +85,11 @@ reading order; ungrouped images are clustered into **Ungrouped 01**,
 
 ## Sending to your Kindle
 
-Use [Amazon's Send to Kindle](https://www.amazon.com/sendtokindle) (or email/Calibre)
-to push the `.epub` to your device.
+- **Over USB:** plug in your Kindle and run **Export … to Kindle (USB)**. The
+  book is converted to AZW3 and copied to the Kindle's `documents` folder
+  (added if missing, replaced if already present). Requires Calibre.
+- **Over the cloud:** use [Amazon's Send to Kindle](https://www.amazon.com/sendtokindle)
+  (or email) to push the `.epub` to your device.
 
 ## AI usage
 

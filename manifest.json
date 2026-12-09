@@ -1,7 +1,7 @@
 {
   "id": "bookwright",
   "name": "Bookwright",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "minAppVersion": "1.4.0",
   "description": "Export notes to EPUB via Pandoc, rasterizing every Mermaid diagram (and any other SVG) to a PNG image so it renders on e-readers like Kindle.",
   "author": "arda",
